@@ -39,6 +39,9 @@
         .key-pair { display: flex; justify-content: center; align-items: center; margin-bottom: 8px; flex-wrap: wrap; padding: 8px; border: 1px solid #eee; border-radius: 5px; }
         .key-pair-label { font-weight: bold; color: #007BFF; margin-bottom: 4px; display: block; width: 100%; font-size: 13px; }
         .key-pair > span { margin: 4px; font-size: 13px; }
+        .headerB-checks { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; max-width: 420px; max-height: 84px; overflow-y: auto; padding: 4px 8px; background-color: #fafafa; border: 1px solid #ccc; border-radius: 5px; margin: 4px; }
+        .headerB-checks label { font-size: 13px; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+        body.tool-page-body .headerB-checks input { padding: 0; margin: 0; min-width: 0; width: auto; height: auto; }
         .key-pair .remove-btn { background-color: #ff4d4d; color: white; border: none; border-radius: 50%; width: 22px; height: 22px; cursor: pointer; font-weight: bold; margin-left: 8px; flex-shrink: 0; padding: 0; font-size: 12px; }
         #addKeyPairButton { background-color: #007BFF; color: white; border: none; padding: 6px 12px; border-radius: 5px; cursor: pointer; margin-top: 8px; font-size: 13px; }
         .options { margin-top: 15px; display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 10px; }
@@ -302,8 +305,8 @@
                 document.querySelectorAll('.headerA-select').forEach(sel => { 
                     fillSelectWithHeaders(sel, headersA, sel.value); 
                 }); 
-                document.querySelectorAll('.headerB-select').forEach(sel => { 
-                    fillSelectWithHeaders(sel, headersB, sel.value); 
+                document.querySelectorAll('.headerB-checks').forEach(box => { 
+                    fillChecksWithHeaders(box, headersB, getCheckedValues(box)); 
                 }); 
             }
             
@@ -312,9 +315,9 @@
                 const pairDiv = document.createElement('div'); 
                 pairDiv.className = 'key-pair'; 
                 const label = `比對條件 #${pairCount + 1}`; 
-                pairDiv.innerHTML = `<span class="key-pair-label">${label}</span><span>A:</span><select class="headerA-select"></select><span>B:</span><select class="headerB-select"></select><span>方式:</span><select class="compare-type-select"><option value="text-case-sensitive">文字 (區分大小寫)</option><option value="text">文字 (忽略大小寫)</option><option value="number">數字 (適用金額)</option><option value="date-time">日期+時間 (秒)</option><option value="date">日期 (忽略時間)</option></select>`; 
+                pairDiv.innerHTML = `<span class="key-pair-label">${label}</span><span>A:</span><select class="headerA-select"></select><span>B (任一欄相符即可):</span><div class="headerB-checks"></div><span>方式:</span><select class="compare-type-select"><option value="text-case-sensitive">文字 (區分大小寫)</option><option value="text">文字 (忽略大小寫)</option><option value="number">數字 (適用金額)</option><option value="date-time">日期+時間 (秒)</option><option value="date">日期 (忽略時間)</option></select>`; 
                 populateSelect(pairDiv.querySelector('.headerA-select'), headersA); 
-                populateSelect(pairDiv.querySelector('.headerB-select'), headersB); 
+                fillChecksWithHeaders(pairDiv.querySelector('.headerB-checks'), headersB); 
                 const removeBtn = document.createElement('button'); 
                 removeBtn.className = 'remove-btn'; 
                 removeBtn.textContent = '−'; 
@@ -345,6 +348,31 @@
                 });
             }
 
+            /**
+             * 以 Excel 標題產生 B 欄位勾選框（可多選，任一欄相符即算配到）。
+             * 未指定 checkedValues 時預設勾第一欄，與原本單選下拉的預設一致。
+             * 標題同樣用 textContent / value 屬性設定，理由同 fillSelectWithHeaders。
+             */
+            function fillChecksWithHeaders(container, headers, checkedValues) {
+                const checked = checkedValues && checkedValues.length > 0
+                    ? new Set(checkedValues)
+                    : new Set(headers.slice(0, 1));
+                container.innerHTML = '';
+                headers.forEach(h => {
+                    const label = document.createElement('label');
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.value = h;
+                    cb.checked = checked.has(h);
+                    label.appendChild(cb);
+                    label.appendChild(document.createTextNode(` ${h}`));
+                    container.appendChild(label);
+                });
+            }
+
+            function getCheckedValues(container) {
+                return Array.from(container.querySelectorAll('input:checked')).map(cb => cb.value);
+            }
             
             function updateKeyPairLabels() { 
                 Array.from(keyPairsContainer.children).forEach((pairDiv, index) => { 
@@ -358,13 +386,18 @@
                 
                 const keyPairs = Array.from(document.querySelectorAll('.key-pair')).map(p => ({ 
                     keyA: p.querySelector('.headerA-select').value, 
-                    keyB: p.querySelector('.headerB-select').value, 
+                    keysB: getCheckedValues(p.querySelector('.headerB-checks')), 
                     type: p.querySelector('.compare-type-select').value, 
                 })); 
                 
                 if (keyPairs.length === 0) { 
                     showErrorMessage('請至少設定一組比對條件。');
                     return; 
+                }
+                const emptyPairIndex = keyPairs.findIndex(pair => pair.keysB.length === 0);
+                if (emptyPairIndex !== -1) {
+                    showErrorMessage(`比對條件 #${emptyPairIndex + 1} 請至少勾選一個 B 欄位。`);
+                    return;
                 }
                 
                 const aggregationHeaders = new Set(Array.from(aggregationList.querySelectorAll('input:checked')).map(cb => cb.value)); 
@@ -373,15 +406,27 @@
                 updateProgress(0, dataA.length, '正在建立索引');
                 await new Promise(r => setTimeout(r, 0));
                 
-                // 建立索引
+                // 建立索引：key → B 列索引的 Set
+                // 同一組條件勾了多個 B 欄位時，每個欄位的值都各自登記一次（任一欄相符即可）；
+                // 多組條件之間仍須全部相符，因此取各組候選值的笛卡兒積。
+                // 空值不登記：否則 A、B 兩邊都空白的列會被當成相符，大量誤配。
+                const KEY_SEP = '';
                 const dataBIndex = new Map();
                 for (let i = 0; i < dataB.length; i++) {
                     const rowB = dataB[i];
-                    const key = keyPairs.map(pair => normalizeValue(rowB[pair.keyB], pair.type)).join('|');
-                    if (!dataBIndex.has(key)) {
-                        dataBIndex.set(key, []);
+                    const candidatesPerPair = keyPairs.map(pair => 
+                        [...new Set(pair.keysB.map(k => normalizeValue(rowB[k], pair.type)).filter(v => v !== ''))]
+                    );
+                    if (candidatesPerPair.every(c => c.length > 0)) {
+                        const keys = candidatesPerPair.reduce(
+                            (acc, cands) => acc.flatMap(prefix => cands.map(v => prefix === null ? v : prefix + KEY_SEP + v)),
+                            [null]
+                        );
+                        keys.forEach(key => {
+                            if (!dataBIndex.has(key)) dataBIndex.set(key, new Set());
+                            dataBIndex.get(key).add(i);
+                        });
                     }
-                    dataBIndex.get(key).push(rowB);
                     
                     if (i % 100 === 0) {
                         updateProgress(i, dataB.length, '建立索引中');
@@ -397,8 +442,11 @@
                 // 處理資料
                 for (let rowIndex = 0; rowIndex < dataA.length; rowIndex++) {
                     const rowA = dataA[rowIndex];
-                    const lookupKey = keyPairs.map(pair => normalizeValue(rowA[pair.keyA], pair.type)).join('|');
-                    const matchingRowsB = dataBIndex.get(lookupKey) || [];
+                    const lookupParts = keyPairs.map(pair => normalizeValue(rowA[pair.keyA], pair.type));
+                    const matchingIndices = lookupParts.includes('') 
+                        ? [] 
+                        : [...(dataBIndex.get(lookupParts.join(KEY_SEP)) || [])];
+                    const matchingRowsB = matchingIndices.map(i => dataB[i]);
                     
                     if (matchingRowsB.length === 0) {
                         unmatchedDataA.push(rowA);
@@ -422,12 +470,10 @@
                             }); 
                         }
                         
-                        dataB.forEach((rowB, index) => { 
-                            if (matchingRowsB.includes(rowB)) usedBRowIndices.add(index); 
-                        });
+                        matchingIndices.forEach(i => usedBRowIndices.add(i));
                         
                         const headersASet = new Set(Object.keys(rowA)); 
-                        const keysBSet = new Set(keyPairs.map(p => p.keyB));
+                        const keysBSet = new Set(keyPairs.flatMap(p => p.keysB));
                         
                         for (const headerB in dataToMerge) { 
                             if (!keepBKeyCheckbox.checked && keysBSet.has(headerB)) continue; 
